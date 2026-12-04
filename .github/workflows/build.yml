@@ -524,5 +524,5 @@ jobs:
                   if (requestCode == 10 && hasPermission()) {
                       startCamera();
                   } else {
-                      status.setText("Izin kamera diperlukan");
-            
+                      status.setText("Izin kamera diperlukan")
+          
