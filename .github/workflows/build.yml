@@ -1,0 +1,528 @@
+name: Build iCamera Pro APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Create Android project
+        run: |
+          mkdir -p app/src/main/java/com/icamerapro/app
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "iCamera Pro"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.13.2" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+          }
+
+          android {
+              namespace = "com.icamerapro.app"
+              compileSdk = 36
+
+              defaultConfig {
+                  applicationId = "com.icamerapro.app"
+                  minSdk = 23
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+          }
+
+          dependencies {
+              val cameraVersion = "1.7.0"
+              implementation("androidx.appcompat:appcompat:1.7.1")
+              implementation("androidx.camera:camera-core:$cameraVersion")
+              implementation("androidx.camera:camera-camera2:$cameraVersion")
+              implementation("androidx.camera:camera-lifecycle:$cameraVersion")
+              implementation("androidx.camera:camera-view:$cameraVersion")
+              implementation("androidx.camera:camera-video:$cameraVersion")
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:name="android.hardware.camera.any" android:required="true"/>
+              <uses-permission android:name="android.permission.CAMERA"/>
+              <application
+                  android:theme="@style/AppTheme"
+                  android:label="iCamera Pro"
+                  android:allowBackup="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:screenOrientation="portrait"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          mkdir -p app/src/main/res/values
+
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="AppTheme" parent="Theme.AppCompat.NoActionBar">
+                  <item name="android:fontFamily">sans</item>
+                  <item name="android:colorAccent">#FFD45A</item>
+                  <item name="android:windowLightStatusBar">false</item>
+                  <item name="android:statusBarColor">#080808</item>
+                  <item name="android:navigationBarColor">#080808</item>
+                  <item name="android:windowActionModeOverlay">true</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > app/src/main/java/com/icamerapro/app/MainActivity.java <<'EOF'
+          package com.icamerapro.app;
+
+          import android.Manifest;
+          import android.content.ContentValues;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.provider.MediaStore;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.*;
+          import android.graphics.Color;
+
+          import androidx.appcompat.app.AppCompatActivity;
+          import androidx.camera.core.*;
+          import androidx.camera.lifecycle.ProcessCameraProvider;
+          import androidx.camera.video.*;
+          import androidx.camera.view.PreviewView;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+
+          import com.google.common.util.concurrent.ListenableFuture;
+
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.Locale;
+          import java.util.concurrent.Executor;
+
+          public class MainActivity extends AppCompatActivity {
+
+              PreviewView previewView;
+              ImageCapture imageCapture;
+              VideoCapture<Recorder> videoCapture;
+              Camera camera;
+              ProcessCameraProvider provider;
+              Recording recording;
+
+              boolean front = false;
+              boolean live = false;
+              boolean isRecording = false;
+              boolean flash = false;
+              float zoom = 1f;
+              int mode = 0;
+              String[] modes = {"VIDEO", "FOTO", "PORTRAIT", "SLOW MO"};
+
+              TextView status, liveButton, recordButton;
+              LinearLayout root;
+
+              Executor executor;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  getWindow().setStatusBarColor(Color.BLACK);
+                  getWindow().setNavigationBarColor(Color.BLACK);
+
+                  executor = ContextCompat.getMainExecutor(this);
+                  buildUI();
+
+                  if (hasPermission()) startCamera();
+                  else ActivityCompat.requestPermissions(
+                      this, new String[]{Manifest.permission.CAMERA}, 10);
+              }
+
+              boolean hasPermission() {
+                  return ContextCompat.checkSelfPermission(
+                      this, Manifest.permission.CAMERA)
+                      == PackageManager.PERMISSION_GRANTED;
+              }
+
+              void buildUI() {
+                  root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.BLACK);
+
+                  LinearLayout top = new LinearLayout(this);
+                  top.setGravity(Gravity.CENTER);
+                  top.setPadding(5, 12, 5, 12);
+
+                  addButton(top, "⚡ FLASH", () -> toggleFlash());
+                  liveButton = addButton(top, "● LIVE OFF", () -> {
+                      live = !live;
+                      liveButton.setText(live ? "● LIVE ON" : "● LIVE OFF");
+                  });
+                  addButton(top, "↻ KAMERA", () -> switchCamera());
+
+                  root.addView(top);
+
+                  FrameLayout frame = new FrameLayout(this);
+                  previewView = new PreviewView(this);
+                  previewView.setImplementationMode(
+                      PreviewView.ImplementationMode.COMPATIBLE);
+
+                  frame.addView(previewView,
+                      new FrameLayout.LayoutParams(-1, -1));
+
+                  status = new TextView(this);
+                  status.setTextColor(Color.WHITE);
+                  status.setTextSize(13);
+                  status.setGravity(Gravity.CENTER);
+                  FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(
+                      -1, 55, Gravity.BOTTOM);
+                  frame.addView(status, sp);
+
+                  root.addView(frame, new LinearLayout.LayoutParams(
+                      -1, 0, 1));
+
+                  LinearLayout bottom = new LinearLayout(this);
+                  bottom.setOrientation(LinearLayout.VERTICAL);
+                  bottom.setGravity(Gravity.CENTER);
+                  bottom.setPadding(5, 12, 5, 20);
+
+                  LinearLayout modesRow = new LinearLayout(this);
+                  modesRow.setGravity(Gravity.CENTER);
+
+                  for (int i = 0; i < modes.length; i++) {
+                      final int selected = i;
+                      addButton(modesRow, modes[i], () -> {
+                          if (isRecording) return;
+                          mode = selected;
+                          status.setText(modes[selected]);
+                      });
+                  }
+
+                  bottom.addView(modesRow);
+
+                  LinearLayout zoomRow = new LinearLayout(this);
+                  zoomRow.setGravity(Gravity.CENTER);
+
+                  for (float z : new float[]{0.5f, 1f, 2f, 4f}) {
+                      addButton(zoomRow, z + "x", () -> setZoom(z));
+                  }
+
+                  bottom.addView(zoomRow);
+
+                  LinearLayout controls = new LinearLayout(this);
+                  controls.setGravity(Gravity.CENTER);
+
+                  addButton(controls, "▣", () -> openGallery());
+
+                  recordButton = new TextView(this);
+                  recordButton.setText("●");
+                  recordButton.setTextColor(Color.BLACK);
+                  recordButton.setTextSize(34);
+                  recordButton.setGravity(Gravity.CENTER);
+                  recordButton.setBackgroundColor(Color.WHITE);
+                  LinearLayout.LayoutParams shutterParams =
+                      new LinearLayout.LayoutParams(85, 85);
+                  shutterParams.setMargins(35, 12, 35, 12);
+                  recordButton.setOnClickListener(v -> capture());
+                  controls.addView(recordButton, shutterParams);
+
+                  addButton(controls, "〰 STAB", () ->
+                      status.setText("Stabilisasi bergantung dukungan kamera"));
+
+                  bottom.addView(controls);
+                  root.addView(bottom);
+
+                  setContentView(root);
+              }
+
+              TextView addButton(LinearLayout parent,
+                                 String label, Runnable action) {
+                  TextView b = new TextView(this);
+                  b.setText(label);
+                  b.setTextColor(Color.WHITE);
+                  b.setTextSize(12);
+                  b.setGravity(Gravity.CENTER);
+                  b.setPadding(12, 15, 12, 15);
+                  b.setOnClickListener(v -> action.run());
+                  parent.addView(b);
+                  return b;
+              }
+
+              void startCamera() {
+                  ListenableFuture<ProcessCameraProvider> future =
+                      ProcessCameraProvider.getInstance(this);
+
+                  future.addListener(() -> {
+                      try {
+                          provider = future.get();
+                          bindCamera();
+                      } catch (Exception e) {
+                          status.setText("Kamera gagal: " + e.getMessage());
+                      }
+                  }, executor);
+              }
+
+              void bindCamera() {
+                  if (provider == null) return;
+
+                  provider.unbindAll();
+
+                  CameraSelector selector = new CameraSelector.Builder()
+                      .requireLensFacing(front
+                          ? CameraSelector.LENS_FACING_FRONT
+                          : CameraSelector.LENS_FACING_BACK)
+                      .build();
+
+                  Preview preview = new Preview.Builder().build();
+                  preview.setSurfaceProvider(
+                      previewView.getSurfaceProvider());
+
+                  imageCapture = new ImageCapture.Builder()
+                      .setCaptureMode(
+                          ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                      .setFlashMode(ImageCapture.FLASH_MODE_OFF)
+                      .build();
+
+                  Recorder recorderBuilder = new Recorder.Builder()
+                      .setQualitySelector(QualitySelector.from(
+                          Quality.HD,
+                          FallbackStrategy.lowerQualityOrHigherThan(
+                              Quality.SD)))
+                      .build();
+
+                  videoCapture = VideoCapture.withOutput(recorderBuilder);
+
+                  try {
+                      camera = provider.bindToLifecycle(
+                          this, selector, preview,
+                          imageCapture, videoCapture);
+
+                      status.setText("iCamera Pro • Siap");
+                      setZoom(1f);
+                  } catch (Exception e) {
+                      status.setText("Kamera tidak tersedia");
+                  }
+              }
+
+              void setZoom(float z) {
+                  if (camera == null) return;
+                  float max = camera.getCameraInfo()
+                      .getZoomState().getValue().getMaxZoomRatio();
+                  float min = camera.getCameraInfo()
+                      .getZoomState().getValue().getMinZoomRatio();
+
+                  zoom = Math.max(min, Math.min(max, z));
+                  camera.getCameraControl().setZoomRatio(zoom);
+                  status.setText("Zoom " + zoom + "x");
+              }
+
+              void toggleFlash() {
+                  if (camera == null) return;
+                  if (!camera.getCameraInfo().hasFlashUnit()) {
+                      status.setText("Flash tidak tersedia");
+                      return;
+                  }
+                  flash = !flash;
+                  camera.getCameraControl().enableTorch(flash);
+                  if (imageCapture != null) {
+                      imageCapture.setFlashMode(flash
+                          ? ImageCapture.FLASH_MODE_ON
+                          : ImageCapture.FLASH_MODE_OFF);
+                  }
+              }
+
+              void switchCamera() {
+                  if (isRecording) return;
+                  front = !front;
+                  bindCamera();
+              }
+
+              void capture() {
+                  if (camera == null) return;
+
+                  if (mode == 0 || mode == 3) {
+                      if (isRecording) stopRecording();
+                      else startRecording();
+                      return;
+                  }
+
+                  takePhoto();
+
+                  if (live) {
+                      new Handler().postDelayed(
+                          () -> startLiveClip(), 300);
+                  }
+              }
+
+              void takePhoto() {
+                  String name = "iCamera_" +
+                      new SimpleDateFormat("yyyyMMdd_HHmmss",
+                          Locale.US).format(new Date());
+
+                  ContentValues values = new ContentValues();
+                  values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                  values.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+                  values.put(MediaStore.Images.Media.RELATIVE_PATH,
+                      "Pictures/iCameraPro");
+
+                  ImageCapture.OutputFileOptions options =
+                      new ImageCapture.OutputFileOptions.Builder(
+                          getContentResolver(),
+                          MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                          values).build();
+
+                  imageCapture.takePicture(options, executor,
+                      new ImageCapture.OnImageSavedCallback() {
+                          @Override
+                          public void onImageSaved(
+                              ImageCapture.OutputFileResults result) {
+                              status.setText("Foto berhasil disimpan!");
+                          }
+
+                          @Override
+                          public void onError(
+                              ImageCaptureException error) {
+                              status.setText("Foto gagal disimpan");
+                          }
+                      });
+              }
+
+              void startLiveClip() {
+                  if (videoCapture == null || isRecording) return;
+                  startRecording();
+                  new Handler().postDelayed(() -> {
+                      if (isRecording) stopRecording();
+                  }, 3000);
+              }
+
+              void startRecording() {
+                  if (videoCapture == null) return;
+
+                  String name = "iCamera_" +
+                      System.currentTimeMillis();
+
+                  ContentValues values = new ContentValues();
+                  values.put(MediaStore.MediaColumns.DISPLAY_NAME,
+                      name + ".mp4");
+                  values.put(MediaStore.MediaColumns.MIME_TYPE,
+                      "video/mp4");
+                  values.put(MediaStore.Video.Media.RELATIVE_PATH,
+                      "Movies/iCameraPro");
+
+                  MediaStoreOutputOptions output =
+                      new MediaStoreOutputOptions.Builder(
+                          getContentResolver(),
+                          MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+                          .setContentValues(values)
+                          .build();
+
+                  PendingRecording pending =
+                      videoCapture.getOutput()
+                          .prepareRecording(this, output);
+
+                  recording = pending.start(executor, event -> {
+                      if (event instanceof VideoRecordEvent.Finalize) {
+                          isRecording = false;
+                          runOnUiThread(() -> {
+                              recordButton.setText("●");
+                              recordButton.setTextColor(Color.BLACK);
+                              status.setText("Video berhasil disimpan");
+                          });
+                      }
+                  });
+
+                  isRecording = true;
+                  recordButton.setText("■");
+                  recordButton.setTextColor(Color.RED);
+                  status.setText("● MEREKAM...");
+              }
+
+              void stopRecording() {
+                  if (recording != null && isRecording) {
+                      recording.stop();
+                      recording = null;
+                  }
+              }
+
+              void openGallery() {
+                  try {
+                      android.content.Intent intent =
+                          new android.content.Intent(
+                              android.content.Intent.ACTION_VIEW);
+                      intent.setType("image/*");
+                      intent.addFlags(
+                          android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                      startActivity(intent);
+                  } catch (Exception e) {
+                      status.setText("Galeri tidak tersedia");
+                  }
+              }
+
+              @Override
+              public void onRequestPermissionsResult(
+                  int requestCode, String[] permissions,
+                  int[] grantResults) {
+                  super.onRequestPermissionsResult(
+                      requestCode, permissions, grantResults);
+                  if (requestCode == 10 && hasPermission()) {
+                      startCamera();
+                  } else {
+                      status.setText("Izin kamera diperlukan");
+            
