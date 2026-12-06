@@ -525,7 +525,6 @@ jobs:
                       startCamera();
                   } else {
                       status.setText("Izin kamera diperlukan");
-          
             }
         }
     }
