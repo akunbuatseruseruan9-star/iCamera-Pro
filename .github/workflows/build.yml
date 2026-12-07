@@ -19,7 +19,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-
+          
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -28,7 +28,6 @@ jobs:
       - name: Create Android project
         run: |
           mkdir -p app/src/main/java/com/icamerapro/app
-
           cat > settings.gradle.kts <<'EOF'
           pluginManagement {
               repositories {
